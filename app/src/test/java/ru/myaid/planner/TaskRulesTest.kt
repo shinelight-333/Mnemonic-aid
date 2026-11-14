@@ -81,4 +81,37 @@ class TaskRulesTest {
         assertEquals(planned + 61_000, TaskRules.notificationTime(task, planned + 60_000, zone))
         assertNull(TaskRules.notificationTime(task, planned + 2 * 86_400_000, zone))
     }
+
+    @Test fun `editing text preserves completion from a notification`() {
+        val task = Task(title = "Цель", date = today, time = LocalTime.NOON).complete(1234L)
+        val edited = task.edit("Новое название", "Подробности", today, LocalTime.NOON, true)
+        assertEquals(TaskStatus.DONE, edited.status)
+        assertEquals(1234L, edited.completedAt)
+        assertTrue(edited.inArchive())
+    }
+
+    @Test fun `editing deadline reopens task and cancels old snooze`() {
+        val task = Task(title = "Цель", date = today, time = LocalTime.NOON,
+            snoozedUntil = 1234L, notifiedFor = 500L).miss()
+        val edited = task.edit(task.title, task.note, today.plusDays(1), LocalTime.NOON, false)
+        assertEquals(TaskStatus.OPEN, edited.status)
+        assertNull(edited.snoozedUntil)
+        assertNull(edited.notifiedFor)
+        assertEquals(TaskCounts(0, 0), TaskRules.counts(listOf(edited)))
+    }
+
+    @Test fun `changing reminder time clears a previous snooze`() {
+        val task = Task(title = "Цель", date = today, time = LocalTime.NOON,
+            snoozedUntil = 1234L, notifiedFor = 500L)
+        val edited = task.edit(task.title, task.note, today, LocalTime.of(14, 0), false)
+        assertNull(edited.snoozedUntil)
+        assertNull(edited.notifiedFor)
+        assertEquals(LocalTime.of(14, 0), edited.time)
+    }
+
+    @Test fun `thoughts cannot schedule an imported stale snooze`() {
+        val thought = Task(title = "Мысль").moveTo(null).copy(snoozedUntil = 1234L)
+        assertNull(thought.reminderAt())
+        assertNull(TaskRules.notificationTime(thought, 0L))
+    }
 }

@@ -47,6 +47,7 @@ object BackupCodec {
         require(task.title.isNotBlank() && task.title.length <= 250) { "Некорректный заголовок" }
         require(task.note.length <= 50_000) { "Слишком длинная заметка" }
         require((task.folder == Folder.TASKS) == (task.date != null)) { "У задачи должна быть дата" }
+        require(task.date == null || task.date.year in 1900..2100) { "Дата должна быть между 1900 и 2100 годами" }
         require(task.folder != Folder.THOUGHTS || (task.time == null && task.status == TaskStatus.OPEN))
         require((task.status == TaskStatus.DONE) == (task.completedAt != null))
         return task

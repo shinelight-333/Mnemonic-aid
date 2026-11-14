@@ -9,12 +9,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.util.concurrent.Executors
 
 object Reminders {
@@ -46,7 +46,7 @@ object Reminders {
         context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
     private fun intent(context: Context, id: String, action: String) = Intent(context, ReminderReceiver::class.java)
-        .setAction(action).setData(Uri.parse("myday://task/$id/$action")).putExtra("id", id)
+        .setAction(action).setData("myday://task/$id/$action".toUri()).putExtra("id", id)
 
     private fun pending(context: Context, task: Task, action: String): PendingIntent = PendingIntent.getBroadcast(
         context, 0, intent(context, task.id, action).putExtra("planned", task.reminderAt() ?: 0L),
@@ -73,7 +73,8 @@ object Reminders {
 
     fun reschedule(context: Context) {
         createChannel(context)
-        TaskStore.get(context).all().forEach { schedule(context, it) }
+        val store = TaskStore.get(context)
+        synchronized(store) { store.all().forEach { schedule(context, it) } }
     }
 
     @android.annotation.SuppressLint("MissingPermission")
@@ -81,7 +82,7 @@ object Reminders {
         createChannel(context)
         if (!notificationsAllowed(context)) return false
         val open = PendingIntent.getActivity(context, 0,
-            Intent(context, MainActivity::class.java).setData(Uri.parse("myday://open/${task.id}"))
+            Intent(context, MainActivity::class.java).setData("myday://open/${task.id}".toUri())
                 .putExtra("taskId", task.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -112,6 +113,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 synchronized(store) {
                     val task = store.get(id) ?: return@synchronized
                     if (task.deletedAt != null || task.status != TaskStatus.OPEN) return@synchronized
+                    if (task.reminderAt() != intent.getLongExtra("planned", 0L)) return@synchronized
                     when (intent.action) {
                         Reminders.FIRE -> {
                             if (task.reminderAt() != intent.getLongExtra("planned", 0L) ||
@@ -139,6 +141,9 @@ class ReminderReceiver : BroadcastReceiver() {
 
 class RescheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+                Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)) return
         val pending = goAsync()
         Reminders.background {
             try { Reminders.reschedule(context) }

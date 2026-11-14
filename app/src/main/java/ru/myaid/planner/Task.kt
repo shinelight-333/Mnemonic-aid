@@ -25,8 +25,8 @@ data class Task(
     val notifiedFor: Long? = null,
 ) {
     fun reminderAt(zone: ZoneId = ZoneId.systemDefault()): Long? =
-        snoozedUntil ?: if (folder == Folder.TASKS && date != null && time != null)
-            date.atTime(time).atZone(zone).toInstant().toEpochMilli() else null
+        if (folder == Folder.TASKS && date != null && time != null)
+            snoozedUntil ?: date.atTime(time).atZone(zone).toInstant().toEpochMilli() else null
 
     fun isOverdue(today: LocalDate) = deletedAt == null && status == TaskStatus.OPEN &&
         folder == Folder.TASKS && date != null && date.isBefore(today)
@@ -35,7 +35,7 @@ data class Task(
         status = TaskStatus.DONE, completedAt = now, snoozedUntil = null,
     )
 
-    fun reopen() = copy(status = TaskStatus.OPEN, completedAt = null, notifiedFor = null)
+    fun reopen() = copy(status = TaskStatus.OPEN, completedAt = null, snoozedUntil = null, notifiedFor = null)
 
     fun miss() = copy(status = TaskStatus.MISSED, completedAt = null, snoozedUntil = null)
 
@@ -46,6 +46,17 @@ data class Task(
     )
 
     fun tomorrow(today: LocalDate) = moveTo(today.plusDays(1))
+
+    fun edit(title: String, note: String, day: LocalDate?, time: LocalTime?, significant: Boolean): Task {
+        val moved = if (date != day) moveTo(day) else this
+        val reminderChanged = moved.time != time
+        return moved.copy(
+            title = title.trim(), note = note.trim(), significant = significant,
+            time = if (day == null) null else time,
+            snoozedUntil = if (reminderChanged) null else moved.snoozedUntil,
+            notifiedFor = if (reminderChanged) null else moved.notifiedFor,
+        )
+    }
 
     fun inArchive() = deletedAt == null && significant && status == TaskStatus.DONE
 }

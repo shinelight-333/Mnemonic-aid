@@ -40,4 +40,9 @@ class BackupCodecTest {
         assertNull(task.completedAt)
         assertEquals(TaskStatus.OPEN, task.status)
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `dates outside supported calendar are rejected before restore`() {
+        BackupCodec.decode(BackupCodec.encode(listOf(Task(title = "Цель", date = LocalDate.of(9999, 1, 1)))))
+    }
 }

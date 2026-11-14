@@ -4,9 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context, "my_day.db", null, 1) {
+    private val mutableChanges = MutableStateFlow(0L)
+    val changes = mutableChanges.asStateFlow()
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE entries (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)")
     }
@@ -31,6 +37,7 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
             put("payload", BackupCodec.taskJson(task).toString())
         }
         check(writableDatabase.insertWithOnConflict("entries", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+        mutableChanges.value++
     }
 
     @Synchronized fun update(id: String, transform: (Task) -> Task): Task? = get(id)?.let {
@@ -39,12 +46,11 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
 
     @Synchronized fun replaceAll(tasks: List<Task>) {
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete("entries", null, null)
             tasks.forEach(::save)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        }
+        mutableChanges.value++
     }
 
     companion object {
