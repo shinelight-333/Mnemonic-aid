@@ -6,6 +6,7 @@ import android.util.AtomicFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +17,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class PlannerState(val tasks: List<Task> = emptyList(), val loaded: Boolean = false,
+data class PlannerState(val tasks: List<Task> = emptyList(), val days: List<DayResult> = emptyList(),
+    val trackingStart: LocalDate? = null, val soundId: String = "bright", val loaded: Boolean = false,
     val busy: Boolean = false, val error: String? = null)
 
 class PlannerModel(application: Application) : AndroidViewModel(application) {
@@ -34,8 +36,9 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
             store.changes.drop(1).collect {
                 operations.withLock {
                     try {
-                        val entries = withContext(Dispatchers.IO) { store.all() }
-                        mutable.value = mutable.value.copy(tasks = entries, loaded = true)
+                        val snapshot = withContext(Dispatchers.IO) { store.snapshot() }
+                        mutable.value = mutable.value.copy(tasks = snapshot.tasks, days = snapshot.days,
+                            trackingStart = snapshot.trackingStart, soundId = ReminderSounds.selected(context).id, loaded = true)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
@@ -55,10 +58,11 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
             operations.withLock {
                 mutable.value = mutable.value.copy(busy = true, error = null)
                 try {
-                    val entries = withContext(Dispatchers.IO) {
-                        synchronized(store) { block(); store.all() }
+                    val snapshot = withContext(Dispatchers.IO) {
+                        synchronized(store) { block(); store.snapshot() }
                     }
-                    mutable.value = PlannerState(entries, loaded = true)
+                    mutable.value = PlannerState(snapshot.tasks, snapshot.days, snapshot.trackingStart,
+                        ReminderSounds.selected(context).id, loaded = true)
                     onSuccess()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -71,6 +75,10 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearError() { mutable.value = mutable.value.copy(error = null) }
+
+    fun selectSound(id: String) = work { ReminderSounds.select(context, id) }
+
+    private fun backup() = store.snapshot().copy(soundId = ReminderSounds.selected(context).id)
 
     fun save(task: Task, onSuccess: () -> Unit) = work(onSuccess) {
         val old = store.get(task.id)
@@ -99,7 +107,7 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) {
                     val data = if (recovery) context.openFileInput("before-restore.json").use { it.readBytes() }
-                        else BackupCodec.encode(store.all()).toByteArray(Charsets.UTF_8)
+                        else BackupCodec.encode(backup()).toByteArray(Charsets.UTF_8)
                     require(data.size <= BackupCodec.MAX_BYTES) { "Копия больше 5 МБ" }
                     checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
                 }
@@ -108,7 +116,7 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun readBackup(uri: Uri, onReady: (List<Task>) -> Unit) {
+    fun readBackup(uri: Uri, onReady: (PlannerBackup) -> Unit) {
         viewModelScope.launch {
             try {
                 val tasks = withContext(Dispatchers.IO) {
@@ -131,10 +139,10 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
 
     fun hasRecoveryCopy() = context.getFileStreamPath("before-restore.json").exists()
 
-    fun restore(tasks: List<Task>, onSuccess: () -> Unit) = work(onSuccess) {
-        BackupCodec.decode(BackupCodec.encode(tasks))
+    fun restore(imported: PlannerBackup, onSuccess: () -> Unit) = work(onSuccess) {
+        BackupCodec.decode(BackupCodec.encode(imported))
         // Keep a local safety copy before replacement; the import is a single SQLite transaction.
-        val old = store.all()
+        val old = backup()
         val safetyCopy = AtomicFile(context.getFileStreamPath("before-restore.json"))
         val output = safetyCopy.startWrite()
         try {
@@ -144,8 +152,9 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
             safetyCopy.failWrite(output)
             throw error
         }
-        store.replaceAll(tasks)
-        old.forEach { Reminders.cancel(context, it) }
+        store.replaceAll(imported)
+        imported.soundId?.let { ReminderSounds.select(context, it) }
+        old.tasks.forEach { Reminders.cancel(context, it) }
         Reminders.reschedule(context)
     }
 }

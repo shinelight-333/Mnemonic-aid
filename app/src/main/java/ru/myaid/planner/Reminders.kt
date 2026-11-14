@@ -2,7 +2,6 @@ package ru.myaid.planner
 
 import android.Manifest
 import android.app.AlarmManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -18,7 +17,6 @@ import androidx.core.net.toUri
 import java.util.concurrent.Executors
 
 object Reminders {
-    const val CHANNEL = "task_reminders"
     const val FIRE = "ru.myaid.planner.REMIND"
     const val DONE = "ru.myaid.planner.DONE"
     const val SNOOZE = "ru.myaid.planner.SNOOZE"
@@ -26,20 +24,14 @@ object Reminders {
 
     fun background(block: () -> Unit) = executor.execute(block)
 
-    fun createChannel(context: Context) {
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Напоминания о задачах", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Уведомления в выбранное вами время"
-            }
-        )
-    }
+    fun createChannel(context: Context) = ReminderSounds.ensureChannel(context)
 
     fun notificationsAllowed(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
         val manager = context.getSystemService(NotificationManager::class.java)
         return NotificationManagerCompat.from(context).areNotificationsEnabled() &&
-            manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+            manager.getNotificationChannel(ReminderSounds.selected(context).channelId)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun exactAllowed(context: Context): Boolean = Build.VERSION.SDK_INT < 31 ||
@@ -74,7 +66,8 @@ object Reminders {
     fun reschedule(context: Context) {
         createChannel(context)
         val store = TaskStore.get(context)
-        synchronized(store) { store.all().forEach { schedule(context, it) } }
+        synchronized(store) { store.closeDays(); store.all().forEach { schedule(context, it) } }
+        DailyRollover.schedule(context)
     }
 
     @android.annotation.SuppressLint("MissingPermission")
@@ -86,7 +79,7 @@ object Reminders {
                 .putExtra("taskId", task.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val notification = NotificationCompat.Builder(context, ReminderSounds.selected(context).channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(task.title)
             .setContentText(task.note.ifBlank { "Пора заняться этой задачей" })

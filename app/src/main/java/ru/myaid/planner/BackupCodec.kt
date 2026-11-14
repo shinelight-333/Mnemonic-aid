@@ -19,6 +19,7 @@ object BackupCodec {
         put("significant", task.significant)
         put("status", task.status.name)
         put("createdAt", task.createdAt)
+        put("scheduledAt", task.scheduledAt)
         put("completedAt", task.completedAt ?: JSONObject.NULL)
         put("deletedAt", task.deletedAt ?: JSONObject.NULL)
         put("snoozedUntil", task.snoozedUntil ?: JSONObject.NULL)
@@ -38,6 +39,7 @@ object BackupCodec {
             significant = json.getBoolean("significant"),
             status = TaskStatus.valueOf(json.getString("status")),
             createdAt = json.getLong("createdAt"),
+            scheduledAt = if (json.has("scheduledAt")) json.getLong("scheduledAt") else json.getLong("createdAt"),
             completedAt = json.optionalLong("completedAt"),
             deletedAt = json.optionalLong("deletedAt"),
             snoozedUntil = json.optionalLong("snoozedUntil"),
@@ -53,21 +55,42 @@ object BackupCodec {
         return task
     }
 
-    fun encode(tasks: List<Task>): String = JSONObject().apply {
+    fun encode(tasks: List<Task>): String = encode(PlannerBackup(tasks))
+
+    fun encode(backup: PlannerBackup): String = JSONObject().apply {
         put("application", "ru.myaid.planner")
-        put("version", 1)
-        put("entries", JSONArray().apply { tasks.forEach { put(taskJson(it)) } })
+        put("version", 2)
+        put("entries", JSONArray().apply { backup.tasks.forEach { put(taskJson(it)) } })
+        put("days", JSONArray().apply { backup.days.forEach { day -> put(JSONObject().apply {
+            put("date", day.date.toString()); put("total", day.total); put("done", day.done)
+        }) } })
+        put("trackingStart", backup.trackingStart?.toString() ?: JSONObject.NULL)
+        put("soundId", backup.soundId ?: JSONObject.NULL)
     }.toString(2)
 
-    fun decode(text: String): List<Task> {
+    fun decode(text: String): PlannerBackup {
         require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Копия больше 5 МБ" }
         val root = JSONObject(text)
         require(root.getString("application") == "ru.myaid.planner") { "Это копия другого приложения" }
-        require(root.getInt("version") == 1) { "Неподдерживаемая версия копии" }
+        val version = root.getInt("version")
+        require(version in 1..2) { "Неподдерживаемая версия копии" }
         val entries = root.getJSONArray("entries")
         require(entries.length() <= 10_000) { "Слишком много записей" }
         val tasks = (0 until entries.length()).map { parseTask(entries.getJSONObject(it)) }
         require(tasks.map { it.id }.toSet().size == tasks.size) { "В копии повторяются идентификаторы" }
-        return tasks
+        if (version == 1) return PlannerBackup(tasks)
+        val rows = root.getJSONArray("days")
+        require(rows.length() <= 75_000) { "Слишком много итогов дней" }
+        val days = (0 until rows.length()).map { index -> rows.getJSONObject(index).let {
+            DayResult(LocalDate.parse(it.getString("date")), it.getInt("total"), it.getInt("done"))
+        } }
+        require(days.all { it.date.year in 1900..2100 }) { "Некорректная дата итога" }
+        require(days.map { it.date }.toSet().size == days.size) { "В копии повторяются итоги дней" }
+        val start = if (root.isNull("trackingStart")) null else LocalDate.parse(root.getString("trackingStart"))
+        require(days.isEmpty() || (start != null && days.all { it.date >= start })) { "Некорректное начало статистики" }
+        require(start == null || start.year in 1900..2100) { "Некорректное начало статистики" }
+        val sound = if (root.isNull("soundId")) null else root.getString("soundId")
+        require(sound == null || sound in setOf("bright", "triple", "bell", "rising", "rhythm")) { "Неизвестный звук" }
+        return PlannerBackup(tasks, days, start, sound)
     }
 }

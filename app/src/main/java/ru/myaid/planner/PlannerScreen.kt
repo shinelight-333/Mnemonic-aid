@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -60,10 +62,10 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var newDay by rememberSaveable { mutableStateOf<String?>(null) }
     var movingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingRestore by remember { mutableStateOf<List<Task>?>(null) }
+    var pendingRestore by remember { mutableStateOf<PlannerBackup?>(null) }
     var rules by rememberSaveable { mutableStateOf(false) }
     var permissionRevision by remember { mutableIntStateOf(0) }
-    val notifications = remember(resumeCount, permissionRevision) { Reminders.notificationsAllowed(context) }
+    val notifications = remember(resumeCount, permissionRevision, state.soundId) { Reminders.notificationsAllowed(context) }
     val exact = remember(resumeCount) { Reminders.exactAllowed(context) }
     val active = state.tasks.filter { it.deletedAt == null }
     val selected = LocalDate.parse(selectedText)
@@ -94,7 +96,11 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
 
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) { today = LocalDate.now(); delay(30_000) }
+            while (true) {
+                val day = LocalDate.now()
+                if (day != today) { today = day; model.refresh() }
+                delay(1_000)
+            }
         }
     }
     LaunchedEffect(requestedTask, state.loaded) {
@@ -128,7 +134,7 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
     val section = Sections.find { it.id == screen }
     val title = section?.title ?: when (screen) {
         "settings" -> "Настройки"; "trash" -> "Корзина"
-        "done" -> "Выполненные задачи"; "missed" -> "Не выполнено"; else -> "Мой день"
+        "done" -> "Успешные дни"; "missed" -> "Незавершённые дни"; else -> "Мой день"
     }
     BackHandler(enabled = screen != "today" || editingId != null) {
         if (editingId != null) editingId = null else screen = if (screen == "trash") "settings" else "today"
@@ -177,10 +183,12 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
             if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             when (screen) {
                 "settings" -> item {
-                    SettingsContent(notifications, exact, state.busy, model.hasRecoveryCopy(),
+                    SettingsContent(notifications, exact, state.busy, model.hasRecoveryCopy(), state.soundId,
+                        onSound = model::selectSound,
                         onPermission = permission,
-                        onNotificationSettings = { openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) },
+                        onNotificationSettings = { openSettings(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, ReminderSounds.selected(context).channelId)) },
                         onExact = {
                             if (Build.VERSION.SDK_INT >= 31) openSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                                 "package:${context.packageName}".toUri()))
@@ -191,6 +199,20 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
                         onRecovery = { exportRecovery.launch("my-day-before-restore.json") },
                         onTrash = { screen = "trash" }, onRules = { rules = true })
                 }
+                "done", "missed" -> {
+                    val days = state.days.filter { it.successful == (screen == "done") }.sortedByDescending { it.date }
+                    item { Text("Итог каждого дня фиксируется в 00:00 и затем сохраняется.", style = MaterialTheme.typography.bodyMedium) }
+                    if (days.isEmpty()) item { EmptyState("Таких дней пока нет", "Первый итог появится после окончания дня с задачами.") }
+                    items(days, key = { it.date.toString() }) { result ->
+                        OutlinedCard(onClick = { selectedText = result.date.toString(); screen = "plans" }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(result.date.label(), style = MaterialTheme.typography.titleSmall)
+                                Text("На конец дня выполнено: ${result.done} из ${result.total}", style = MaterialTheme.typography.bodyMedium)
+                                Text("Открыть день →", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
                 "trash" -> {
                     val deleted = state.tasks.filter { it.deletedAt != null }.sortedByDescending { it.deletedAt }
                     item { Text("Удалённые записи сохраняются здесь. Их можно вернуть вместе с датой и отметкой выполнения.",
@@ -200,14 +222,16 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
                         OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
                             Text(task.title, style = MaterialTheme.typography.titleSmall)
                             TextButton(enabled = !state.busy, onClick = { model.update(task.id) {
-                                it.copy(deletedAt = null)
+                                it.restoreFromTrash()
                             } }) { Text("Восстановить") }
                         } }
                     }
                 }
                 else -> {
                     if (screen == "today") {
-                        item { Counters(TaskRules.counts(active), { screen = "done" }, { screen = "missed" }) { rules = true } }
+                        item { Counters(DailyRules.counts(state.days), { screen = "done" }, { screen = "missed" }) { rules = true } }
+                        item { Text("Итоги в 00:00 · сегодня ещё не учитывается", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         if (active.any { it.time != null && it.status == TaskStatus.OPEN } && (!notifications || !exact)) item {
                             OutlinedCard(onClick = { screen = "settings" }, modifier = Modifier.fillMaxWidth()) {
                                 Text(if (!notifications) "Разрешите уведомления, чтобы получать напоминания →"
@@ -225,15 +249,13 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
                         "plans" -> active.filter { it.folder == Folder.TASKS && it.date == selected }
                             .sortedWith(compareBy<Task> { it.status != TaskStatus.OPEN }.thenBy { it.time ?: LocalTime.MAX })
                         "archive" -> active.filter { it.inArchive() }.sortedByDescending { it.completedAt }
-                        "done" -> active.filter { it.folder == Folder.TASKS && it.status == TaskStatus.DONE }.sortedByDescending { it.completedAt }
-                        "missed" -> active.filter { it.status == TaskStatus.MISSED }.sortedByDescending { it.date }
                         else -> emptyList()
                     }
                     if (screen == "thoughts") item { Text("Мысли, которым пока не нужна дата", style = MaterialTheme.typography.bodyMedium) }
                     if (screen == "archive") item { Text("Завершённые значимые цели", style = MaterialTheme.typography.bodyMedium) }
                     if (entries.isEmpty()) item { EmptyState(when (screen) {
                         "archive" -> "Большие дела ещё впереди"; "thoughts" -> "Место для ваших мыслей"
-                        "done" -> "Пока нет выполненных задач"; "missed" -> "Нет отметок «Не выполнил»"; else -> "На этот день записей нет"
+                        else -> "На этот день записей нет"
                     }, if (screen in listOf("today", "plans", "thoughts")) "Нажмите «Запись», чтобы добавить первую."
                         else "Здесь появятся записи с соответствующей отметкой.") }
                     items(entries, key = { it.id }) { task ->
@@ -261,13 +283,14 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
     }, onDismiss = { movingId = null }) }
     pendingRestore?.let { imported -> AlertDialog(onDismissRequest = { if (!state.busy) pendingRestore = null },
         title = { Text("Восстановить резервную копию?") },
-        text = { Text("Записей в копии: ${imported.size}. Текущие записи будут заменены. Перед заменой приложение сохранит отдельную копию; её можно выгрузить в настройках.") },
+        text = { Text("Записей в копии: ${imported.tasks.size}, итогов дней: ${imported.days.size}. Текущие записи и дневная история будут заменены. Перед заменой приложение сохранит отдельную копию; её можно выгрузить в настройках.") },
         confirmButton = { TextButton(enabled = !state.busy, onClick = { model.restore(imported) {
             pendingRestore = null; message("Резервная копия восстановлена")
         } }) { Text("Восстановить") } },
         dismissButton = { TextButton(enabled = !state.busy, onClick = { pendingRestore = null }) { Text("Отмена") } }) }
-    if (rules) AlertDialog(onDismissRequest = { rules = false }, title = { Text("Как считаются задачи") },
-        text = { Text("Зелёный счётчик — выполненные задачи, красный — задачи с отметкой «Не выполнил». Считаются все даты.\n\nПросроченные задачи ждут вашего решения: оставить отметку на прежней дате или перенести.\n\nПри переносе или возврате в работу прежняя отметка снимается со счётчика. Мысли и записи в корзине не считаются.\n\nВ разделе «Выполнено» сохраняются только значимые цели.") },
+    if (rules) AlertDialog(onDismissRequest = { rules = false }, title = { Text("Как считаются дни") },
+        text = { Text("В 00:00 по времени телефона подводится итог закончившегося дня. Все назначенные на него задачи выполнены — +1 к зелёному счётчику. Хотя бы одна не выполнена — +1 к красному.\n\nДни без задач не считаются. Мысли и удалённые до конца дня записи не участвуют.\n\nПосле полуночи перенос, удаление и выполнение задач уже не меняют сохранённый итог. Задачи, добавленные задним числом, тоже не переписывают историю.\n\nЕсли телефон был выключен, итоги будут добавлены при следующем запуске.\n\nСтатистика ведётся с ${state.trackingStart?.label() ?: "установки обновления"}. В разделе «Выполнено» по-прежнему хранятся значимые цели.",
+            modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { rules = false }) { Text("Понятно") } })
 }
 
@@ -281,12 +304,12 @@ private fun EmptyState(title: String, text: String) {
 }
 
 @Composable
-private fun Counters(counts: TaskCounts, done: () -> Unit, missed: () -> Unit, rules: () -> Unit) {
+private fun Counters(counts: DayCounts, done: () -> Unit, missed: () -> Unit, rules: () -> Unit) {
     val dark = isSystemInDarkTheme()
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Всего по задачам", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-            IconButton(onClick = rules) { Icon(Icons.Filled.Info, "Как считаются задачи") }
+            Text("Всего по дням", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            IconButton(onClick = rules) { Icon(Icons.Filled.Info, "Как считаются дни") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Card(onClick = done, modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(
@@ -303,7 +326,8 @@ private fun Counters(counts: TaskCounts, done: () -> Unit, missed: () -> Unit, r
 }
 
 @Composable
-private fun SettingsContent(notifications: Boolean, exact: Boolean, busy: Boolean, recovery: Boolean,
+private fun SettingsContent(notifications: Boolean, exact: Boolean, busy: Boolean, recovery: Boolean, soundId: String,
+    onSound: (String) -> Unit,
     onPermission: () -> Unit, onNotificationSettings: () -> Unit, onExact: () -> Unit, onAppSettings: () -> Unit,
     onExport: () -> Unit, onImport: () -> Unit, onRecovery: () -> Unit, onTrash: () -> Unit, onRules: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -318,6 +342,8 @@ private fun SettingsContent(notifications: Boolean, exact: Boolean, busy: Boolea
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = onAppSettings) { Text("Открыть настройки приложения") }
         HorizontalDivider()
+        SoundPicker(soundId, !busy, onSound)
+        HorizontalDivider()
         Text("Мои данные", style = MaterialTheme.typography.titleMedium)
         Text("Записи хранятся только на этом телефоне. Сохраняйте резервную копию перед переустановкой или переносом на другой телефон.",
             style = MaterialTheme.typography.bodyMedium)
@@ -326,8 +352,8 @@ private fun SettingsContent(notifications: Boolean, exact: Boolean, busy: Boolea
         if (recovery) OutlinedButton(onClick = onRecovery, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Сохранить копию до восстановления") }
         TextButton(onClick = onTrash) { Text("Корзина") }
         HorizontalDivider()
-        TextButton(onClick = onRules) { Text("Правила задач и счётчиков") }
-        Text("Мой день · 0.1.0\nЛичный блокнот без регистрации и интернета", style = MaterialTheme.typography.bodySmall,
+        TextButton(onClick = onRules) { Text("Правила дней и счётчиков") }
+        Text("Мой день · 0.2.0\nЛичный блокнот без регистрации и интернета", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

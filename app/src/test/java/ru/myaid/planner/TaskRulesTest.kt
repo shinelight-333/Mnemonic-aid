@@ -9,17 +9,6 @@ import java.time.ZoneId
 class TaskRulesTest {
     private val today = LocalDate.of(2026, 11, 14)
 
-    @Test fun `counts tasks not days and leaves unresolved overdue decisions to user`() {
-        val tasks = listOf(
-            Task(title = "One", date = today).complete(),
-            Task(title = "Two", date = today).complete(),
-            Task(title = "Three", date = today.minusDays(1)).miss(),
-            Task(title = "Undecided", date = today.minusDays(1)),
-            Task(title = "Deleted", date = today, deletedAt = 1).complete(),
-        )
-        assertEquals(TaskCounts(2, 1), TaskRules.counts(tasks))
-    }
-
     @Test fun `missed task remains on its original date`() {
         val task = Task(title = "Не успел", date = today.minusDays(2)).miss()
         assertEquals(today.minusDays(2), task.date)
@@ -39,11 +28,11 @@ class TaskRulesTest {
         assertTrue(moved.significant)
     }
 
-    @Test fun `moving missed task reopens it and updates counters without duplicates`() {
+    @Test fun `moving missed task reopens the same entry`() {
         val task = Task(title = "Задача", date = today.minusDays(1)).miss()
         val moved = task.moveTo(today)
         assertEquals(TaskStatus.OPEN, moved.status)
-        assertEquals(TaskCounts(0, 0), TaskRules.counts(listOf(moved)))
+        assertEquals(task.id, moved.id)
     }
 
     @Test fun `only significant completed goals appear in archive`() {
@@ -97,7 +86,7 @@ class TaskRulesTest {
         assertEquals(TaskStatus.OPEN, edited.status)
         assertNull(edited.snoozedUntil)
         assertNull(edited.notifiedFor)
-        assertEquals(TaskCounts(0, 0), TaskRules.counts(listOf(edited)))
+        assertEquals(today.plusDays(1), edited.date)
     }
 
     @Test fun `changing reminder time clears a previous snooze`() {

@@ -19,6 +19,7 @@ data class Task(
     val significant: Boolean = false,
     val status: TaskStatus = TaskStatus.OPEN,
     val createdAt: Long = System.currentTimeMillis(),
+    val scheduledAt: Long = createdAt,
     val completedAt: Long? = null,
     val deletedAt: Long? = null,
     val snoozedUntil: Long? = null,
@@ -39,10 +40,11 @@ data class Task(
 
     fun miss() = copy(status = TaskStatus.MISSED, completedAt = null, snoozedUntil = null)
 
-    fun moveTo(day: LocalDate?) = copy(
+    fun moveTo(day: LocalDate?, now: Long = System.currentTimeMillis()) = copy(
         folder = if (day == null) Folder.THOUGHTS else Folder.TASKS,
         date = day, time = if (day == null) null else time,
         status = TaskStatus.OPEN, completedAt = null, snoozedUntil = null, notifiedFor = null,
+        scheduledAt = now,
     )
 
     fun tomorrow(today: LocalDate) = moveTo(today.plusDays(1))
@@ -59,16 +61,11 @@ data class Task(
     }
 
     fun inArchive() = deletedAt == null && significant && status == TaskStatus.DONE
+
+    fun restoreFromTrash(now: Long = System.currentTimeMillis()) = copy(deletedAt = null, scheduledAt = now)
 }
 
-data class TaskCounts(val done: Int, val missed: Int)
-
 object TaskRules {
-    fun counts(tasks: List<Task>) = TaskCounts(
-        tasks.count { it.deletedAt == null && it.folder == Folder.TASKS && it.status == TaskStatus.DONE },
-        tasks.count { it.deletedAt == null && it.folder == Folder.TASKS && it.status == TaskStatus.MISSED },
-    )
-
     // An unresolved overdue task awaits the user's decision; it is not automatically failed.
     fun today(tasks: List<Task>, today: LocalDate) = tasks.filter {
         it.deletedAt == null && it.folder == Folder.TASKS && it.date == today

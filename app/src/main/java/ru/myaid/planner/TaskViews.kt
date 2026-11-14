@@ -101,7 +101,7 @@ internal fun MoveDialog(task: Task, today: LocalDate, onMove: (LocalDate?) -> Un
             TextButton(onClick = { onMove(today.plusDays(1)) }, modifier = Modifier.fillMaxWidth()) { Text("На завтра") }
             TextButton(onClick = { chooseDate(context, task.date ?: today, onMove) }, modifier = Modifier.fillMaxWidth()) { Text("Выбрать дату") }
             TextButton(onClick = { onMove(null) }, modifier = Modifier.fillMaxWidth()) { Text("Нужно обдумать") }
-            if (task.status != TaskStatus.OPEN) Text("Запись вернётся в работу. Её прежняя отметка будет убрана из счётчика.",
+            Text("Запись вернётся в работу. Сохранённые итоги прошлых дней не изменятся.",
                 style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } })
