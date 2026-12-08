@@ -39,4 +39,5 @@ data class PlannerBackup(
     val days: List<DayResult> = emptyList(),
     val trackingStart: LocalDate? = null,
     val soundId: String? = null,
+    val templates: List<GoalTemplate> = emptyList(),
 )

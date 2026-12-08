@@ -35,7 +35,11 @@ internal fun SoundPicker(selectedId: String, enabled: Boolean, onSelect: (String
         Text("Звук напоминания", style = MaterialTheme.typography.titleMedium)
         Text("Нажмите ▶, чтобы прослушать. Громкость зависит от уровня уведомлений на телефоне.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        ReminderSounds.all.forEach { sound ->
+        ReminderSounds.all.forEachIndexed { index, sound ->
+            if (ReminderSounds.all.getOrNull(index - 1)?.group != sound.group) {
+                Text(sound.group.label, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary)
+            }
             Row(Modifier.fillMaxWidth().selectable(selectedId == sound.id, enabled, Role.RadioButton) {
                 stop(); onSelect(sound.id)
             }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

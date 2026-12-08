@@ -28,6 +28,16 @@ object BackupCodec {
 
     private fun JSONObject.optionalLong(key: String) = if (isNull(key)) null else getLong(key)
 
+    fun templateJson(template: GoalTemplate) = JSONObject().apply {
+        put("title", template.title)
+        put("note", template.note)
+        put("time", template.time?.toString() ?: JSONObject.NULL)
+        put("significant", template.significant)
+    }
+
+    fun parseTemplate(json: JSONObject) = GoalTemplate(json.getString("title"), json.getString("note"),
+        if (json.isNull("time")) null else LocalTime.parse(json.getString("time")), json.getBoolean("significant"))
+
     fun parseTask(json: JSONObject): Task {
         val task = Task(
             id = json.getString("id"),
@@ -59,7 +69,8 @@ object BackupCodec {
 
     fun encode(backup: PlannerBackup): String = JSONObject().apply {
         put("application", "ru.myaid.planner")
-        put("version", 2)
+        put("version", 3)
+        put("templates", JSONArray().apply { backup.templates.forEach { put(templateJson(it)) } })
         put("entries", JSONArray().apply { backup.tasks.forEach { put(taskJson(it)) } })
         put("days", JSONArray().apply { backup.days.forEach { day -> put(JSONObject().apply {
             put("date", day.date.toString()); put("total", day.total); put("done", day.done)
@@ -73,7 +84,7 @@ object BackupCodec {
         val root = JSONObject(text)
         require(root.getString("application") == "ru.myaid.planner") { "Это копия другого приложения" }
         val version = root.getInt("version")
-        require(version in 1..2) { "Неподдерживаемая версия копии" }
+        require(version in 1..3) { "Неподдерживаемая версия копии" }
         val entries = root.getJSONArray("entries")
         require(entries.length() <= 10_000) { "Слишком много записей" }
         val tasks = (0 until entries.length()).map { parseTask(entries.getJSONObject(it)) }
@@ -90,7 +101,11 @@ object BackupCodec {
         require(days.isEmpty() || (start != null && days.all { it.date >= start })) { "Некорректное начало статистики" }
         require(start == null || start.year in 1900..2100) { "Некорректное начало статистики" }
         val sound = if (root.isNull("soundId")) null else root.getString("soundId")
-        require(sound == null || sound in setOf("bright", "triple", "bell", "rising", "rhythm")) { "Неизвестный звук" }
-        return PlannerBackup(tasks, days, start, sound)
+        require(sound == null || ReminderSounds.all.any { it.id == sound }) { "Неизвестный звук" }
+        val templates = if (version < 3) emptyList() else root.getJSONArray("templates").let { array ->
+            (0 until array.length()).map { parseTemplate(array.getJSONObject(it)) }
+        }
+        require(templates.distinctBy { it.key }.size == templates.size) { "В копии повторяются сохранённые цели" }
+        return PlannerBackup(tasks, days, start, sound, templates)
     }
 }

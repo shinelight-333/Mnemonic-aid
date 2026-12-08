@@ -50,7 +50,27 @@ class BackupCodecTest {
         val start = LocalDate.of(2026, 11, 14)
         val backup = PlannerBackup(listOf(Task(title = "Цель", date = start)),
             listOf(DayResult(start, 5, 5), DayResult(start.plusDays(1), 3, 2)), start, "bell")
-        assertEquals(backup, BackupCodec.decode(BackupCodec.encode(backup)))
+        val legacy = JSONObject(BackupCodec.encode(backup)).apply { put("version", 2); remove("templates") }
+        assertEquals(backup, BackupCodec.decode(legacy.toString()))
+    }
+
+    @Test fun `saved goals preserve midnight evening and optional reminders for every sound`() {
+        val templates = listOf(
+            GoalTemplate("Полночь", "", LocalTime.MIDNIGHT, false),
+            GoalTemplate("Чтение", "Глава книги", LocalTime.of(23, 59), true),
+            GoalTemplate("Без времени", "", null, false),
+        )
+        for (sound in ReminderSounds.all) {
+            val backup = PlannerBackup(emptyList(), soundId = sound.id, templates = templates)
+            assertEquals(backup, BackupCodec.decode(BackupCodec.encode(backup)))
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `duplicate template names are rejected before restore`() {
+        val goal = GoalTemplate("Чтение", "", null, false)
+        val backup = PlannerBackup(emptyList(), templates = listOf(goal, goal.copy(title = "чтение")))
+        BackupCodec.decode(BackupCodec.encode(backup))
     }
 
     @Test fun `version one imports tasks without inventing old day results`() {

@@ -121,7 +121,8 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
         key(editingId) {
             TaskEditor(original = editing, initialDay = newDay?.let(LocalDate::parse), today = today,
                 busy = state.busy, notificationsAllowed = notifications, error = state.error,
-                onSave = { task -> model.save(task) {
+                templates = state.templates, onForget = model::forgetTemplate,
+                onSave = { task, rememberGoal -> model.save(task, rememberGoal) {
                     editingId = null
                     screen = if (task.date == null) "thoughts" else if (task.date == today) "today" else "plans"
                     task.date?.let { selectedText = it.toString() }
@@ -283,7 +284,7 @@ fun PlannerScreen(model: PlannerModel, requestedTask: String?, resumeCount: Int,
     }, onDismiss = { movingId = null }) }
     pendingRestore?.let { imported -> AlertDialog(onDismissRequest = { if (!state.busy) pendingRestore = null },
         title = { Text("Восстановить резервную копию?") },
-        text = { Text("Записей в копии: ${imported.tasks.size}, итогов дней: ${imported.days.size}. Текущие записи и дневная история будут заменены. Перед заменой приложение сохранит отдельную копию; её можно выгрузить в настройках.") },
+        text = { Text("В копии записей: ${imported.tasks.size}, итогов дней: ${imported.days.size}, сохранённых целей: ${imported.templates.size}. Эти данные заменят текущие. Перед восстановлением приложение сохранит отдельную копию.") },
         confirmButton = { TextButton(enabled = !state.busy, onClick = { model.restore(imported) {
             pendingRestore = null; message("Резервная копия восстановлена")
         } }) { Text("Восстановить") } },
@@ -353,7 +354,7 @@ private fun SettingsContent(notifications: Boolean, exact: Boolean, busy: Boolea
         TextButton(onClick = onTrash) { Text("Корзина") }
         HorizontalDivider()
         TextButton(onClick = onRules) { Text("Правила дней и счётчиков") }
-        Text("Мой день · 0.2.0\nЛичный блокнот без регистрации и интернета", style = MaterialTheme.typography.bodySmall,
+        Text("Мой день · 0.3.0\nЛичный блокнот без регистрации и интернета", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

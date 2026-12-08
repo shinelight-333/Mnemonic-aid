@@ -11,17 +11,39 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
 
-class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context, "my_day.db", null, 2) {
+class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context, "my_day.db", null, 3) {
     private val mutableChanges = MutableStateFlow(0L)
     val changes = mutableChanges.asStateFlow()
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE entries (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)")
         createDailyTables(db)
+        createTemplateTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createDailyTables(db)
+        if (oldVersion < 3) createTemplateTable(db)
+    }
+
+    private fun createTemplateTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE goal_templates (name TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)")
+    }
+
+    private fun templates(): List<GoalTemplate> = readableDatabase.rawQuery(
+        "SELECT payload FROM goal_templates ORDER BY name", null,
+    ).use { cursor -> buildList {
+        while (cursor.moveToNext()) add(BackupCodec.parseTemplate(JSONObject(cursor.getString(0))))
+    } }
+
+    private fun writeTemplate(template: GoalTemplate) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO goal_templates (name, payload) VALUES (?, ?)",
+            arrayOf(template.key, BackupCodec.templateJson(template).toString()))
+    }
+
+    @Synchronized fun forgetTemplate(key: String) {
+        writableDatabase.delete("goal_templates", "name = ?", arrayOf(key))
+        mutableChanges.value++
     }
 
     private fun createDailyTables(db: SQLiteDatabase) {
@@ -59,7 +81,7 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
 
     @Synchronized fun snapshot(): PlannerBackup {
         closeDays()
-        return PlannerBackup(all(), dayResults(), trackingStart())
+        return PlannerBackup(all(), dayResults(), trackingStart(), templates = templates())
     }
 
     @Synchronized fun all(): List<Task> = readableDatabase.query(
@@ -72,12 +94,13 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
         "entries", arrayOf("payload"), "id = ?", arrayOf(id), null, null, null,
     ).use { cursor -> if (cursor.moveToFirst()) BackupCodec.parseTask(JSONObject(cursor.getString(0))) else null }
 
-    @Synchronized fun save(task: Task) {
+    @Synchronized fun save(task: Task, rememberGoal: Boolean = false) {
         writableDatabase.transaction {
             // Freeze the previous day BEFORE completion, moving, editing or
             // deletion can alter the record, even if the midnight alarm was late.
             closeDays()
             writeTask(task)
+            if (rememberGoal) writeTemplate(GoalTemplate(task.title, task.note, task.time, task.significant))
         }
         mutableChanges.value++
     }
@@ -91,7 +114,7 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
     }
 
     @Synchronized fun update(id: String, transform: (Task) -> Task): Task? = get(id)?.let {
-        transform(it).also(::save)
+        transform(it).also { updated -> save(updated) }
     }
 
     @Synchronized fun replaceAll(backup: PlannerBackup) {
@@ -99,8 +122,10 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
         db.transaction {
             db.delete("entries", null, null)
             db.delete("day_results", null, null)
+            db.delete("goal_templates", null, null)
             backup.tasks.forEach(::writeTask)
             backup.days.forEach(::saveDay)
+            backup.templates.forEach(::writeTemplate)
             db.execSQL("UPDATE planner_meta SET value = ? WHERE name = 'tracking_start'",
                 arrayOf((backup.trackingStart ?: LocalDate.now()).toString()))
         }

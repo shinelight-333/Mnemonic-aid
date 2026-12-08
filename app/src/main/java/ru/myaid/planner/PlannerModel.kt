@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
 
 data class PlannerState(val tasks: List<Task> = emptyList(), val days: List<DayResult> = emptyList(),
     val trackingStart: LocalDate? = null, val soundId: String = "bright", val loaded: Boolean = false,
-    val busy: Boolean = false, val error: String? = null)
+    val busy: Boolean = false, val error: String? = null, val templates: List<GoalTemplate> = emptyList())
 
 class PlannerModel(application: Application) : AndroidViewModel(application) {
     private val context get() = getApplication<Application>()
@@ -38,7 +38,8 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
                     try {
                         val snapshot = withContext(Dispatchers.IO) { store.snapshot() }
                         mutable.value = mutable.value.copy(tasks = snapshot.tasks, days = snapshot.days,
-                            trackingStart = snapshot.trackingStart, soundId = ReminderSounds.selected(context).id, loaded = true)
+                            trackingStart = snapshot.trackingStart, soundId = ReminderSounds.selected(context).id,
+                            templates = snapshot.templates, loaded = true)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
@@ -62,7 +63,7 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
                         synchronized(store) { block(); store.snapshot() }
                     }
                     mutable.value = PlannerState(snapshot.tasks, snapshot.days, snapshot.trackingStart,
-                        ReminderSounds.selected(context).id, loaded = true)
+                        ReminderSounds.selected(context).id, loaded = true, templates = snapshot.templates)
                     onSuccess()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -80,14 +81,16 @@ class PlannerModel(application: Application) : AndroidViewModel(application) {
 
     private fun backup() = store.snapshot().copy(soundId = ReminderSounds.selected(context).id)
 
-    fun save(task: Task, onSuccess: () -> Unit) = work(onSuccess) {
+    fun forgetTemplate(key: String) = work { store.forgetTemplate(key) }
+
+    fun save(task: Task, rememberGoal: Boolean, onSuccess: () -> Unit) = work(onSuccess) {
         val old = store.get(task.id)
         // Apply text edits to the current record: notification actions may have
         // completed it while the editor was open.
         val updated = old?.edit(task.title, task.note, task.date, task.time, task.significant) ?: task
         require(updated.deletedAt == null) { "Запись уже перемещена в корзину" }
         BackupCodec.parseTask(BackupCodec.taskJson(updated))
-        store.save(updated)
+        store.save(updated, rememberGoal)
         old?.let { Reminders.cancel(context, it) }
         Reminders.schedule(context, updated)
     }

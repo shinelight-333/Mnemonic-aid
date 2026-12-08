@@ -3,7 +3,6 @@
 package ru.myaid.planner
 
 import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -27,7 +26,7 @@ import java.util.UUID
 
 internal val Russian: Locale = Locale.forLanguageTag("ru-RU")
 internal fun LocalDate.label(): String = format(DateTimeFormatter.ofPattern("d MMMM yyyy", Russian))
-internal fun LocalTime.label(): String = format(DateTimeFormatter.ofPattern("HH:mm"))
+internal fun LocalTime.label(): String = format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))
 
 internal fun chooseDate(context: Context, initial: LocalDate, onSelected: (LocalDate) -> Unit) {
     DatePickerDialog(context, { _, year, month, day -> onSelected(LocalDate.of(year, month + 1, day)) },
@@ -40,7 +39,8 @@ internal fun chooseDate(context: Context, initial: LocalDate, onSelected: (Local
 @Composable
 internal fun TaskEditor(
     original: Task?, initialDay: LocalDate?, today: LocalDate, busy: Boolean,
-    notificationsAllowed: Boolean, error: String?, onSave: (Task) -> Unit,
+    notificationsAllowed: Boolean, error: String?, templates: List<GoalTemplate>, onForget: (String) -> Unit,
+    onSave: (Task, Boolean) -> Unit,
     onClose: () -> Unit, onNotifications: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -60,6 +60,9 @@ internal fun TaskEditor(
     var changed by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
+    var pickingTime by rememberSaveable { mutableStateOf(false) }
+    var pickingGoal by rememberSaveable { mutableStateOf(false) }
+    var rememberGoal by rememberSaveable { mutableStateOf(false) }
     val close = { if (!busy) { if (changed) discard = true else onClose() } }
     BackHandler(onBack = close)
 
@@ -72,6 +75,11 @@ internal fun TaskEditor(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()
             .verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            if (original == null && templates.isNotEmpty()) {
+                OutlinedButton(onClick = { pickingGoal = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Из сохранённых целей")
+                }
+            }
             OutlinedTextField(value = title, onValueChange = { if (it.length <= 250) { title = it; changed = true } },
                 label = { Text("Название") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                 isError = attempted && title.isBlank(), enabled = !busy,
@@ -101,12 +109,8 @@ internal fun TaskEditor(
                 }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Дата: ${LocalDate.parse(dayText).label()}") }
                 EditorSwitch("Напомнить", "Уведомление в выбранное время", remind, !busy) { remind = it; changed = true }
                 if (remind) {
-                    OutlinedButton(onClick = {
-                        val time = LocalTime.parse(timeText)
-                        TimePickerDialog(context, { _, hour, minute ->
-                            timeText = LocalTime.of(hour, minute).label(); changed = true
-                        }, time.hour, time.minute, true).show()
-                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Время: $timeText") }
+                    OutlinedButton(onClick = { pickingTime = true }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()) { Text("Время: $timeText") }
                     if (LocalDate.parse(dayText).atTime(LocalTime.parse(timeText)).isBefore(java.time.LocalDateTime.now())) {
                         Text("Это время уже прошло. Чтобы получить новое напоминание, выберите будущее время.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -121,6 +125,10 @@ internal fun TaskEditor(
             EditorSwitch("Значимая цель", "После выполнения сохранится в разделе «Выполнено»", significant, !busy) {
                 significant = it; changed = true
             }
+            val knownTitle = templates.any { it.title.equals(title.trim(), ignoreCase = true) }
+            EditorSwitch(if (knownTitle) "Обновить сохранённую цель" else "Запомнить цель",
+                if (knownTitle) "Заменить шаблон с этим названием" else "Использовать снова при создании записи",
+                rememberGoal, !busy) { rememberGoal = it; changed = true }
             if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
             Button(onClick = {
                 attempted = true
@@ -128,12 +136,27 @@ internal fun TaskEditor(
                     val day = if (folder == "thoughts") null else if (folder == "today") today else LocalDate.parse(dayText)
                     val time = if (day != null && remind) LocalTime.parse(timeText) else null
                     val seed = original ?: Task(id = newId, title = title.trim()).moveTo(day)
-                    onSave(seed.edit(title, note, day, time, significant))
+                    onSave(seed.edit(title, note, day, time, significant), rememberGoal)
                 }
             }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Сохраняем…" else "Сохранить") }
             TextButton(onClick = close, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Отмена") }
         }
     }
+    if (pickingTime) ReminderTimePicker(LocalTime.parse(timeText), onSelect = {
+        timeText = it.label()
+        changed = true
+        pickingTime = false
+    }, onClose = { pickingTime = false })
+    if (pickingGoal) GoalTemplatePicker(templates, busy, onSelect = { template ->
+        title = template.title
+        note = template.note
+        timeText = (template.time ?: LocalTime.of(9, 0)).label()
+        remind = template.time != null
+        significant = template.significant
+        rememberGoal = false
+        changed = true
+        pickingGoal = false
+    }, onForget = onForget, onClose = { pickingGoal = false })
     if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Выйти без сохранения?") },
         text = { Text("Изменения в этой записи ещё не сохранены.") },
         confirmButton = { TextButton(onClick = onClose) { Text("Выйти") } },
